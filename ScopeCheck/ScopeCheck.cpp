@@ -5,6 +5,9 @@
 #include <exception>
 #include <string>
 #include <vector>
+#include <array>
+#include <fstream>
+#include <stdexcept>
 
 namespace fs = std::filesystem;
 
@@ -32,14 +35,44 @@ std::vector<fs::path> collectSourceFiles(const fs::path& root)
     return files;
 }
 
-void printSourceFiles(const char* label, const std::vector<fs::path>& files)
+bool sameContent(const fs::path& before, const fs::path& after)
 {
-    std::cout << label << '\n';
+    std::ifstream left(before, std::ios::binary);
+    std::ifstream right(after, std::ios::binary);
 
-    for (const auto& file : files) {
-        const auto path = file.generic_u8string();
-        std::cout << "  " << std::string(path.begin(), path.end()) << '\n';
+    if (!left || !right) {
+        throw std::runtime_error("Could not open files for comparison.");
     }
+
+    std::array<char, 4096> leftBuffer{};
+    std::array<char, 4096> rightBuffer{};
+
+    while (true) {
+        left.read(leftBuffer.data(), leftBuffer.size());
+        right.read(rightBuffer.data(), rightBuffer.size());
+
+        if (left.bad() || right.bad() ||
+            (left.fail() && !left.eof()) || (right.fail() && !right.eof())) {
+            throw std::runtime_error("Could not read files for comparison.");
+        }
+
+        const auto count = left.gcount();
+        if (count != right.gcount() ||
+            !std::equal(leftBuffer.begin(), leftBuffer.begin() + count,
+                rightBuffer.begin())) {
+            return false;
+        }
+
+        if (left.eof() && right.eof()) {
+            return true;
+        }
+    }
+}
+
+void printChange(const char* type, const fs::path& file)
+{
+    const auto path = file.generic_u8string();
+    std::cout << type << '\t' << std::string(path.begin(), path.end()) << '\n';
 }
 
 int wmain(int argc, wchar_t* argv[])
@@ -60,15 +93,37 @@ int wmain(int argc, wchar_t* argv[])
     }
 
     try {
-        const auto beforeFiles = collectSourceFiles(argv[1]);
-        const auto afterFiles = collectSourceFiles(argv[2]);
+        const fs::path beforeRoot = argv[1];
+        const fs::path afterRoot = argv[2];
+        const auto beforeFiles = collectSourceFiles(beforeRoot);
+        const auto afterFiles = collectSourceFiles(afterRoot);
 
-        printSourceFiles("Before:", beforeFiles);
-        printSourceFiles("After:", afterFiles);
+        bool changed = false;
+
+        for (const auto& file : beforeFiles) {
+            if (!std::binary_search(afterFiles.begin(), afterFiles.end(), file)) {
+                printChange("DELETED", file);
+                changed = true;
+            }
+            else if (!sameContent(beforeRoot / file, afterRoot / file)) {
+                printChange("MODIFIED", file);
+                changed = true;
+            }
+        }
+
+        for (const auto& file : afterFiles) {
+            if (!std::binary_search(beforeFiles.begin(), beforeFiles.end(), file)) {
+                printChange("ADDED", file);
+                changed = true;
+            }
+        }
+
+        if (!changed) {
+            std::cout << "NO_CHANGES\n";
+        }
     }
     catch (const std::exception& error) {
-        std::cerr << "ERROR: Could not list source files: "
-            << error.what() << '\n';
+        std::cerr << "ERROR: " << error.what() << '\n';
         return 2;
     }
 
