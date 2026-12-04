@@ -8,6 +8,7 @@
 #include <array>
 #include <fstream>
 #include <stdexcept>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -69,16 +70,65 @@ bool sameContent(const fs::path& before, const fs::path& after)
     }
 }
 
-void printChange(const char* type, const fs::path& file)
+std::set<fs::path> readAllowedPaths(const fs::path& listPath)
 {
+    std::ifstream input(listPath, std::ios::binary);
+    if (!input) {
+        throw std::runtime_error("Could not open the allowlist.");
+    }
+
+    std::set<fs::path> allowedPaths;
+    std::string line;
+    bool firstLine = true;
+
+    while (std::getline(input, line)) {
+        // 메모장에서 UTF-8 BOM을 붙여 저장한 경우도 처리한다.
+        if (firstLine && line.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+            line.erase(0, 3);
+        }
+        firstLine = false;
+
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.empty()) {
+            continue;
+        }
+
+        const fs::path path{ std::u8string(line.begin(), line.end()) };
+        const auto extension = path.extension();
+        if (path.has_root_path() ||
+            std::find(path.begin(), path.end(), fs::path("..")) != path.end() ||
+            (extension != ".cpp" && extension != ".h")) {
+            throw std::runtime_error(
+                "Allowlist entries must be relative .cpp or .h paths.");
+        }
+
+        allowedPaths.insert(path.lexically_normal());
+    }
+
+    if (input.bad() || !input.eof()) {
+        throw std::runtime_error("Could not read the allowlist.");
+    }
+
+    return allowedPaths;
+}
+
+void printChange(const char* type, const fs::path& file,
+    const std::set<fs::path>& allowedPaths)
+{
+    const bool isAllowed = allowedPaths.count(file.lexically_normal()) != 0;
     const auto path = file.generic_u8string();
-    std::cout << type << '\t' << std::string(path.begin(), path.end()) << '\n';
+
+    std::cout << type << '\t'
+        << (isAllowed ? "IN_SCOPE" : "OUT_OF_SCOPE") << '\t'
+        << std::string(path.begin(), path.end()) << '\n';
 }
 
 int wmain(int argc, wchar_t* argv[])
 {
-    if (argc != 3) {
-        std::cerr << "Usage: ScopeCheck <before-dir> <after-dir>\n";
+    if (argc != 4) {
+        std::cerr << "Usage: ScopeCheck <before-dir> <after-dir> <allowlist.txt>\n";
         return 2;
     }
 
@@ -93,6 +143,7 @@ int wmain(int argc, wchar_t* argv[])
     }
 
     try {
+        const auto allowedPaths = readAllowedPaths(argv[3]);
         const fs::path beforeRoot = argv[1];
         const fs::path afterRoot = argv[2];
         const auto beforeFiles = collectSourceFiles(beforeRoot);
@@ -102,18 +153,18 @@ int wmain(int argc, wchar_t* argv[])
 
         for (const auto& file : beforeFiles) {
             if (!std::binary_search(afterFiles.begin(), afterFiles.end(), file)) {
-                printChange("DELETED", file);
+                printChange("DELETED", file, allowedPaths);
                 changed = true;
             }
             else if (!sameContent(beforeRoot / file, afterRoot / file)) {
-                printChange("MODIFIED", file);
+                printChange("MODIFIED", file, allowedPaths);
                 changed = true;
             }
         }
 
         for (const auto& file : afterFiles) {
             if (!std::binary_search(beforeFiles.begin(), beforeFiles.end(), file)) {
-                printChange("ADDED", file);
+                printChange("ADDED", file, allowedPaths);
                 changed = true;
             }
         }
