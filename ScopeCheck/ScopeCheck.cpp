@@ -9,6 +9,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <set>
+#include "FunctionScope.h"
 
 namespace fs = std::filesystem;
 
